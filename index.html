@@ -53,7 +53,7 @@
 <div id="ui">
   <h1>水中オール固定ボート（500m走・多段ギア）</h1>
   <p>操作：画面をグルグル回す / 左右キー(← →) / ボート本体をドラッグで移動</p>
-  <p id="descText"><b>【ワンウェイクラッチ】</b>戻し抵抗ゼロ。重ギアほど水を掴んで加速します。逆回転でバック（効率は約半分）。</p>
+  <p id="descText"><b>【ワンウェイクラッチ】</b>戻し抵抗ゼロ。重ギアほど水を掴んで加速します。</p>
   <div class="stat">距離: <span id="dist">0.0</span>/500m ｜ 速度: <span id="spd">0.00</span>m/s ｜ <span id="time">0.0</span>s</div>
 
   <div class="controls">
@@ -246,7 +246,7 @@ btnClutchOn.onclick = () => {
   oneWayClutch = true;
   btnClutchOn.classList.add('clutch-on');
   btnClutchOff.classList.remove('active');
-  descText.innerHTML = '<b>【ワンウェイクラッチ】</b>戻し抵抗ゼロ。重ギアほど水を掴んで加速します。逆回転でバック（効率は約半分）。';
+  descText.innerHTML = '<b>【ワンウェイクラッチ】</b>戻し抵抗ゼロ。重ギアほど水を掴んで加速します。';
 };
 
 document.getElementById('resetBtn').onclick = () => {
@@ -255,56 +255,29 @@ document.getElementById('resetBtn').onclick = () => {
   document.getElementById('msg').style.display = 'none';
 };
 
-// バック漕ぎの特性
-const REVERSE_EFF = 0.5;      // 逆向きはブレードの形状上、水を掴む効率が低い
-const REVERSE_HULL_MULT = 1.6; // 後進は船尾が鈍いため船体抵抗が増える
-const VENT_OMEGA = 8;          // これを超える高速回転だと水を噛まず空気を巻き込む
-
-// ブレード1枚の力と状態を返す（物理と描画で共通）
-function calcBlade(angle, omega) {
-  const gear = GEARS[currentGear];
-  const R = gear.R;
-  const v = boatVx + (-R * Math.sin(angle) * omega); // 水に対するブレード速度
-  const reverse = omega < -0.05;                     // 逆回転 = バック漕ぎ
-
-  if (oneWayClutch) {
-    // 正回転: ブレードが前へ動く側は空転 / 逆回転: クラッチが反転し後ろへ動く側が空転
-    if ((!reverse && v > 0) || (reverse && v < 0)) {
-      return { v, force: 0, state: 'free' };
-    }
-  }
-
-  let force = -Math.sign(v) * gear.drag * v * v;
-
-  if (oneWayClutch && reverse) {
-    // バック推進：効率低下 + 高回転で水を噛まない
-    const ratio = Math.abs(omega) / VENT_OMEGA;
-    force *= REVERSE_EFF / (1 + ratio * ratio);
-    return { v, force, state: Math.abs(v) > 5 ? 'back' : 'idle' };
-  }
-
-  let state = 'idle';
-  if (v < -5) state = 'push';
-  else if (v > 5) state = 'brake';
-  return { v, force, state };
-}
-
 function applyOarPhysics(angle, omega, sideSign, cx, cy) {
   const gear = GEARS[currentGear];
   const R = gear.R;
-  const b = calcBlade(angle, omega);
+  const vxRel = -R * Math.sin(angle) * omega;
+  const bladeWaterVx = boatVx + vxRel;
 
-  if (Math.abs(b.v) > 55 && b.force !== 0 && Math.random() < 0.7) {
+  if (oneWayClutch && bladeWaterVx > 0) {
+    return 0;
+  }
+
+  const forceX = -Math.sign(bladeWaterVx) * gear.drag * (bladeWaterVx * bladeWaterVx);
+
+  if (Math.abs(bladeWaterVx) > 55 && Math.random() < 0.7) {
     const rx = cx + Math.cos(angle) * R;
     const ry = cy + sideSign * (22 + Math.sin(angle) * R * 0.7);
     ripples.push({
       x: rx, y: ry,
       r: gear.bladeSize * 0.4,
       alpha: 0.75,
-      color: (b.state === 'back' || b.force > 0) ? '#5ce1e6' : '#ff6b6b'
+      color: forceX > 0 ? '#5ce1e6' : '#ff6b6b'
     });
   }
-  return b.force;
+  return forceX;
 }
 
 let lastTime = performance.now();
@@ -340,8 +313,7 @@ function loop(now) {
     const fLeft = applyOarPhysics(leftAngle, angularVel, -1, cx, cy);
     const totalForce = fRight + fLeft;
 
-    let hullDrag = -0.004 * boatVx * Math.abs(boatVx) - 1.1 * boatVx;
-    if (boatVx < 0) hullDrag *= REVERSE_HULL_MULT;
+    const hullDrag = -0.004 * boatVx * Math.abs(boatVx) - 1.1 * boatVx;
     const ax = totalForce + hullDrag;
     boatVx += ax * dt;
     boatX += boatVx * dt;
@@ -410,7 +382,11 @@ function draw(cx, cy) {
     const tipX = cx + Math.cos(angle) * R;
     const tipY = pivotY + sideSign * Math.sin(angle) * R * 0.7;
 
-    const blade = calcBlade(angle, angularVel);
+    const vxRel = -R * Math.sin(angle) * angularVel;
+    const bladeWaterVx = boatVx + vxRel;
+    const isPushing = bladeWaterVx < -5;
+    const isBraking = !oneWayClutch && bladeWaterVx > 5;
+    const isFreewheeling = oneWayClutch && bladeWaterVx > 5;
 
     ctx.strokeStyle = '#d4a373';
     ctx.lineWidth = 5 + currentGear * 0.8;
@@ -420,14 +396,13 @@ function draw(cx, cy) {
     ctx.stroke();
 
     const bSize = gear.bladeSize;
-    if (blade.state === 'free') {
+    if (isFreewheeling) {
       ctx.fillStyle = '#ff9f1c';
       ctx.beginPath();
       ctx.ellipse(tipX, tipY, bSize * 1.2, 4, 0, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      const colors = { push: '#5ce1e6', brake: '#ff6b6b', back: '#5ce1e6', idle: '#faedcd' };
-      ctx.fillStyle = colors[blade.state] || '#faedcd';
+      ctx.fillStyle = isPushing ? '#5ce1e6' : (isBraking ? '#ff6b6b' : '#faedcd');
       ctx.beginPath();
       ctx.arc(tipX, tipY, bSize, 0, Math.PI * 2);
       ctx.fill();
