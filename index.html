@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水中オール固定ボートゲーム（重ギア・多段変速搭載版）</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #0a2e38; color: #fff; font-family: sans-serif; user-select: none; }
+  canvas { display: block; }
+  #ui {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: rgba(0, 20, 30, 0.88);
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid #2b7a8c;
+    pointer-events: auto;
+    width: 340px;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    box-sizing: border-box;
+  }
+  h1 { margin: 0 0 4px 0; font-size: 14.5px; color: #5ce1e6; }
+  p { margin: 2px 0; font-size: 11.5px; line-height: 1.35; color: #e0f2f1; }
+  .stat { font-size: 12.5px; font-weight: bold; color: #ffde59; margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(92,225,230,0.3); }
+  .controls { margin-top: 6px; display: flex; flex-direction: column; gap: 5px; }
+  .group-label { font-size: 10.5px; color: #8ecae6; margin-top: 2px; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .btn-row.single { grid-template-columns: 1fr; }
+  button {
+    background: #1b5e6e;
+    color: #fff;
+    border: 1px solid #5ce1e6;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    line-height: 1.25;
+    transition: 0.15s;
+    text-align: center;
+  }
+  button:hover { background: #2b7a8c; }
+  button.active { background: #5ce1e6; color: #0a2e38; font-weight: bold; }
+  button.clutch-on { background: #ff9f1c; color: #0a2e38; border-color: #ffbf69; font-weight: bold; }
+  button.gear-active { background: #06d6a0; color: #0a2e38; border-color: #80ffdb; font-weight: bold; }
+  #msg { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 32px; font-weight: bold; color: #ffde59; text-shadow: 0 2px 10px #000; pointer-events: none; display: none; text-align: center; background: rgba(0,20,30,0.9); padding: 20px 30px; border-radius: 12px; border: 2px solid #ffde59; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <h1>水中オール固定ボート（500m走・多段ギア）</h1>
+  <p>操作：画面をグルグル回す / 左右キー(← →) / ボート本体をドラッグで移動</p>
+  <p id="descText"><b>【ワンウェイクラッチ】</b>戻し抵抗ゼロ。重ギアほど水を掴んで加速します。</p>
+  <div class="stat">距離: <span id="dist">0.0</span>/500m ｜ 速度: <span id="spd">0.00</span>m/s ｜ <span id="time">0.0</span>s</div>
+
+  <div class="controls">
+    <div class="group-label">ギア比・ブレード負荷</div>
+    <div class="btn-row">
+      <button id="gear1">1速：軽（小型）</button>
+      <button id="gear2">2速：中（標準）</button>
+      <button id="gear3" class="gear-active">3速：重（大型）</button>
+      <button id="gear4">4速：超重（巨大）</button>
+    </div>
+
+    <div class="group-label">クラッチ機構</div>
+    <div class="btn-row">
+      <button id="clutchOff">固定（常時抵抗）</button>
+      <button id="clutchOn" class="clutch-on">ワンウェイ（空転）</button>
+    </div>
+
+    <div class="group-label">回転位相</div>
+    <div class="btn-row">
+      <button id="modeSync" class="active">左右同時</button>
+      <button id="modeAlt">交互（クランク）</button>
+    </div>
+
+    <div class="btn-row single" style="margin-top:2px;">
+      <button id="resetBtn" style="background:#3d405b; border-color:#8d99ae;">リセット</button>
+    </div>
+  </div>
+</div>
+
+<div id="msg">GOAL!!<br><span id="finalTime" style="font-size:20px; color:#5ce1e6;"></span><br><span style="font-size:15px; color:#fff;">リセットボタンで再挑戦</span></div>
+<canvas id="c"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const uiEl = document.getElementById('ui');
+
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ボート位置：初期は画面中央より縦ライン1つ分(100px)左。船体ドラッグで自由に移動可能
+let customPos = null;
+const GRID_SHIFT = 100;
+function getBoatCenter() {
+  if (customPos) {
+    return {
+      cx: clamp(customPos.x, 60, W - 60),
+      cy: clamp(customPos.y, 60, H - 60)
+    };
+  }
+  const gear = GEARS[currentGear];
+  const margin = gear.R + 75;
+  const uiRight = uiEl.getBoundingClientRect().right;
+  const minSafeX = uiRight + margin;
+  const idealX = W * 0.52 - GRID_SHIFT;
+  const cx = Math.min(Math.max(idealX, minSafeX), W - 90);
+  const cy = H * 0.52;
+  return { cx, cy };
+}
+
+const GOAL_DIST = 500;
+const PIXELS_PER_METER = 50;
+const MAX_OMEGA = 11.0;
+
+let boatX = 0, boatVx = 0;
+let oarAngle = Math.PI / 2;
+let angularVel = 0;
+let mode = 'sync';
+let oneWayClutch = true;
+let startTime = null, elapsedTime = 0, finished = false;
+let ripples = [];
+
+const GEARS = {
+  1: { drag: 0.00045, R: 70, keySpeed: 6.5, bladeSize: 9, label: '1速：軽' },
+  2: { drag: 0.00110, R: 82, keySpeed: 6.0, bladeSize: 14, label: '2速：中' },
+  3: { drag: 0.00220, R: 95, keySpeed: 5.5, bladeSize: 20, label: '3速：重' },
+  4: { drag: 0.00400, R: 108, keySpeed: 5.0, bladeSize: 26, label: '4速：超重' }
+};
+let currentGear = 3;
+
+let isDragging = false, lastMouseAngle = null, lastMoveTime = null;
+let dragMode = 'oar', grabOffset = { x: 0, y: 0 };
+const keys = { ArrowLeft: false, ArrowRight: false };
+
+window.addEventListener('keydown', e => { if (e.key in keys) keys[e.key] = true; });
+window.addEventListener('keyup', e => { if (e.key in keys) keys[e.key] = false; });
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function getMouseAngle(e) {
+  const { cx, cy } = getBoatCenter();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return Math.atan2(clientY - cy, clientX - cx);
+}
+
+function getPointer(e) {
+  return {
+    x: e.touches ? e.touches[0].clientX : e.clientX,
+    y: e.touches ? e.touches[0].clientY : e.clientY
+  };
+}
+
+function startDrag(e) {
+  const p = getPointer(e);
+  const { cx, cy } = getBoatCenter();
+  const nx = (p.x - cx) / 70, ny = (p.y - cy) / 30;
+  if (nx * nx + ny * ny <= 1) {
+    dragMode = 'boat';
+    grabOffset = { x: p.x - cx, y: p.y - cy };
+    isDragging = true;
+    return;
+  }
+  dragMode = 'oar';
+  isDragging = true;
+  lastMouseAngle = getMouseAngle(e);
+  lastMoveTime = performance.now();
+}
+
+function endDrag() {
+  isDragging = false;
+  lastMouseAngle = null;
+  lastMoveTime = null;
+}
+
+function updateDrag(e, now) {
+  if (isDragging && dragMode === 'boat') {
+    const p = getPointer(e);
+    customPos = { x: p.x - grabOffset.x, y: p.y - grabOffset.y };
+    return;
+  }
+  if (!isDragging || finished) return;
+  const curAngle = getMouseAngle(e);
+  if (lastMouseAngle === null) {
+    lastMouseAngle = curAngle;
+    lastMoveTime = now;
+    return;
+  }
+
+  let diff = curAngle - lastMouseAngle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+
+  const moveDt = lastMoveTime ? Math.max((now - lastMoveTime) / 1000, 0.008) : (1 / 60);
+  angularVel = clamp(diff / moveDt, -MAX_OMEGA, MAX_OMEGA);
+  oarAngle += diff;
+
+  lastMouseAngle = curAngle;
+  lastMoveTime = now;
+  if (!startTime) startTime = now;
+}
+
+canvas.addEventListener('mousedown', startDrag);
+window.addEventListener('mouseup', endDrag);
+canvas.addEventListener('mousemove', e => updateDrag(e, performance.now()));
+
+canvas.addEventListener('touchstart', e => { e.preventDefault(); startDrag(e); }, { passive: false });
+window.addEventListener('touchend', endDrag);
+canvas.addEventListener('touchmove', e => { e.preventDefault(); updateDrag(e, performance.now()); }, { passive: false });
+
+[1, 2, 3, 4].forEach(g => {
+  document.getElementById('gear' + g).onclick = () => {
+    currentGear = g;
+    [1, 2, 3, 4].forEach(k => document.getElementById('gear' + k).classList.remove('gear-active'));
+    document.getElementById('gear' + g).classList.add('gear-active');
+  };
+});
+
+const btnSync = document.getElementById('modeSync'), btnAlt = document.getElementById('modeAlt');
+const btnClutchOff = document.getElementById('clutchOff'), btnClutchOn = document.getElementById('clutchOn');
+const descText = document.getElementById('descText');
+
+btnSync.onclick = () => { mode = 'sync'; btnSync.classList.add('active'); btnAlt.classList.remove('active'); };
+btnAlt.onclick = () => { mode = 'alt'; btnAlt.classList.add('active'); btnSync.classList.remove('active'); };
+
+btnClutchOff.onclick = () => {
+  oneWayClutch = false;
+  btnClutchOff.classList.add('active');
+  btnClutchOn.classList.remove('clutch-on');
+  descText.innerHTML = '<b>【ダイレクト固定】</b>重ギアのまま戻すと逆ブレーキがかかるため、戻し速度の制御が重要になります。';
+};
+btnClutchOn.onclick = () => {
+  oneWayClutch = true;
+  btnClutchOn.classList.add('clutch-on');
+  btnClutchOff.classList.remove('active');
+  descText.innerHTML = '<b>【ワンウェイクラッチ】</b>戻し抵抗ゼロ。重ギアほど水を掴んで加速します。';
+};
+
+document.getElementById('resetBtn').onclick = () => {
+  boatX = 0; boatVx = 0; oarAngle = Math.PI / 2; angularVel = 0;
+  startTime = null; elapsedTime = 0; finished = false; ripples = [];
+  document.getElementById('msg').style.display = 'none';
+};
+
+function applyOarPhysics(angle, omega, sideSign, cx, cy) {
+  const gear = GEARS[currentGear];
+  const R = gear.R;
+  const vxRel = -R * Math.sin(angle) * omega;
+  const bladeWaterVx = boatVx + vxRel;
+
+  if (oneWayClutch && bladeWaterVx > 0) {
+    return 0;
+  }
+
+  const forceX = -Math.sign(bladeWaterVx) * gear.drag * (bladeWaterVx * bladeWaterVx);
+
+  if (Math.abs(bladeWaterVx) > 55 && Math.random() < 0.7) {
+    const rx = cx + Math.cos(angle) * R;
+    const ry = cy + sideSign * (22 + Math.sin(angle) * R * 0.7);
+    ripples.push({
+      x: rx, y: ry,
+      r: gear.bladeSize * 0.4,
+      alpha: 0.75,
+      color: forceX > 0 ? '#5ce1e6' : '#ff6b6b'
+    });
+  }
+  return forceX;
+}
+
+let lastTime = performance.now();
+function loop(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  const gear = GEARS[currentGear];
+  const { cx, cy } = getBoatCenter();
+
+  if (!finished) {
+    if (keys.ArrowRight) {
+      angularVel = gear.keySpeed;
+      if (!startTime) startTime = now;
+      oarAngle += angularVel * dt;
+    } else if (keys.ArrowLeft) {
+      angularVel = -gear.keySpeed;
+      if (!startTime) startTime = now;
+      oarAngle += angularVel * dt;
+    } else if (isDragging && dragMode === 'oar') {
+      if (lastMoveTime && (now - lastMoveTime) > 40) {
+        angularVel *= Math.pow(0.05, dt);
+        oarAngle += angularVel * dt;
+      }
+    } else {
+      angularVel *= Math.pow(0.08, dt);
+      oarAngle += angularVel * dt;
+    }
+
+    const rightAngle = oarAngle;
+    const leftAngle = (mode === 'sync') ? oarAngle : oarAngle + Math.PI;
+
+    const fRight = applyOarPhysics(rightAngle, angularVel, 1, cx, cy);
+    const fLeft = applyOarPhysics(leftAngle, angularVel, -1, cx, cy);
+    const totalForce = fRight + fLeft;
+
+    const hullDrag = -0.004 * boatVx * Math.abs(boatVx) - 1.1 * boatVx;
+    const ax = totalForce + hullDrag;
+    boatVx += ax * dt;
+    boatX += boatVx * dt;
+
+    if (startTime) elapsedTime = (now - startTime) / 1000;
+    if (boatX / PIXELS_PER_METER >= GOAL_DIST) {
+      boatX = GOAL_DIST * PIXELS_PER_METER;
+      finished = true;
+      document.getElementById('finalTime').textContent = '記録: ' + elapsedTime.toFixed(2) + ' 秒（' + gear.label + '）';
+      document.getElementById('msg').style.display = 'block';
+    }
+  }
+
+  document.getElementById('dist').textContent = Math.max(0, boatX / PIXELS_PER_METER).toFixed(1);
+  document.getElementById('spd').textContent = (boatVx / PIXELS_PER_METER).toFixed(2);
+  document.getElementById('time').textContent = elapsedTime.toFixed(1);
+
+  draw(cx, cy);
+  requestAnimationFrame(loop);
+}
+
+function draw(cx, cy) {
+  const gear = GEARS[currentGear];
+  ctx.fillStyle = '#0d3b49';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(92, 225, 230, 0.15)';
+  ctx.lineWidth = 2;
+  const gridSpacing = 100;
+  const offsetX = -(boatX % gridSpacing);
+  for (let x = offsetX; x < W; x += gridSpacing) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.font = '14px sans-serif';
+  const startMeter = Math.floor((boatX - cx) / PIXELS_PER_METER);
+  const endMeter = Math.ceil((boatX + (W - cx)) / PIXELS_PER_METER);
+  for (let m = startMeter; m <= endMeter; m++) {
+    if (m >= 0 && m % 10 === 0) {
+      const screenX = cx + (m * PIXELS_PER_METER - boatX);
+      ctx.fillText(m + 'm', screenX + 5, H - 20);
+      if (m === GOAL_DIST) {
+        ctx.strokeStyle = '#ffde59'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(screenX, 0); ctx.lineTo(screenX, H); ctx.stroke();
+      }
+    }
+  }
+
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const p = ripples[i];
+    p.x -= boatVx * 0.016; p.r += 1.0; p.alpha -= 0.022;
+    if (p.alpha <= 0) { ripples.splice(i, 1); continue; }
+    ctx.strokeStyle = p.color; ctx.globalAlpha = p.alpha;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.globalAlpha = 1.0;
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, gear.R + 20, 0, Math.PI * 2); ctx.stroke();
+
+  function drawOar(angle, sideSign) {
+    const pivotX = cx, pivotY = cy + sideSign * 22;
+    const R = gear.R;
+    const tipX = cx + Math.cos(angle) * R;
+    const tipY = pivotY + sideSign * Math.sin(angle) * R * 0.7;
+
+    const vxRel = -R * Math.sin(angle) * angularVel;
+    const bladeWaterVx = boatVx + vxRel;
+    const isPushing = bladeWaterVx < -5;
+    const isBraking = !oneWayClutch && bladeWaterVx > 5;
+    const isFreewheeling = oneWayClutch && bladeWaterVx > 5;
+
+    ctx.strokeStyle = '#d4a373';
+    ctx.lineWidth = 5 + currentGear * 0.8;
+    ctx.beginPath();
+    ctx.moveTo(pivotX - (tipX - pivotX) * 0.2, pivotY - (tipY - pivotY) * 0.2);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+
+    const bSize = gear.bladeSize;
+    if (isFreewheeling) {
+      ctx.fillStyle = '#ff9f1c';
+      ctx.beginPath();
+      ctx.ellipse(tipX, tipY, bSize * 1.2, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = isPushing ? '#5ce1e6' : (isBraking ? '#ff6b6b' : '#faedcd');
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, bSize, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const rightAngle = oarAngle;
+  const leftAngle = (mode === 'sync') ? oarAngle : oarAngle + Math.PI;
+  drawOar(rightAngle, 1);
+  drawOar(leftAngle, -1);
+
+  ctx.fillStyle = '#e07a5f'; ctx.strokeStyle = '#f4f1de'; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx + 65, cy);
+  ctx.quadraticCurveTo(cx + 20, cy + 26, cx - 55, cy + 20);
+  ctx.lineTo(cx - 60, cy);
+  ctx.lineTo(cx - 55, cy - 20);
+  ctx.quadraticCurveTo(cx + 20, cy - 26, cx + 65, cy);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+
+  ctx.fillStyle = '#3d405b';
+  ctx.beginPath(); ctx.arc(cx - 5, cy, 12, 0, Math.PI * 2); ctx.fill();
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
